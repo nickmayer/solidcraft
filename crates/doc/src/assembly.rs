@@ -2145,6 +2145,28 @@ fn decimal(s: &str) -> Option<usize> {
     s.parse().ok()
 }
 
+/// What [`Document::captured_move_frame`] gives handles that edit one move of a captured step.
+pub struct CapturedMoveFrame {
+    /// A world motion `w` of the placed occurrence is the same as `frame⁻¹ · w · frame` on top of
+    /// the move's own delta, whatever the other moves of the step do after it.
+    pub frame: Mat,
+    /// Each occurrence's index in `before` and `after`, its local transforms around the step.
+    by_id: std::collections::HashMap<u64, usize>,
+    before: Vec<Mat>,
+    after: Vec<Mat>,
+}
+
+impl CapturedMoveFrame {
+    /// Takes a world point of the placement at `path` from before the whole step to after it.
+    /// `None` when the path names an occurrence that is gone or its placement is singular.
+    pub fn carried(&self, path: &[u64]) -> Option<Mat> {
+        let world = |transforms: &[Mat]| {
+            path.iter().try_fold(IDENTITY, |m, id| self.by_id.get(id).and_then(|&idx| transforms.get(idx)).map(|t| mat_mul(&m, t)))
+        };
+        Some(mat_mul(&world(&self.after)?, &mat_inverse(&world(&self.before)?)?))
+    }
+}
+
 impl Document {
     /// Whether this document uses timeline `CapturePosition` features, occurrence `base_transform`s,
     /// or joint `base_values`.
@@ -2225,17 +2247,14 @@ impl Document {
             .unwrap_or_else(|| transform_through_slice(occ.parent, &self.occurrences, transforms, first_of))
     }
 
-    /// The frame `moves[index]` acts in and where the whole step takes its occurrence, for handles
-    /// that edit that move: `(frame, carried)`. A world motion `w` of the placed occurrence is the
-    /// same as `frame⁻¹ · w · frame` on top of the move's own delta, whatever the other moves of
-    /// the step do after it; `carried` takes a world point of the occurrence from before the step
-    /// to after it. `None` when there is no such move or occurrence.
+    /// The frame `moves[index]` acts in and where the whole step takes the design's placements, for
+    /// handles that edit that move. `None` when there is no such move or occurrence.
     pub fn captured_move_frame(
         &self,
         vals: &std::collections::BTreeMap<String, crate::expr::Value>,
         moves: &[crate::CapturedOccurrenceMove],
         index: usize,
-    ) -> Result<Option<(Mat, Mat)>> {
+    ) -> Result<Option<CapturedMoveFrame>> {
         if moves.len() > MAX_PLACEMENTS {
             return Err(DocError::Invalid("too many captured occurrence moves".into()));
         }
@@ -2249,10 +2268,10 @@ impl Document {
         let Some(occ_index) = by_id.get(&target.occurrence).copied() else { return Ok(None) };
         let Some(occ) = self.occurrences.get(occ_index) else { return Ok(None) };
         let singular = || DocError::Invalid("captured move placement is singular".into());
-        let mut transforms: Vec<Mat> = self.occurrences.iter().map(|o| o.transform).collect();
+        let before: Vec<Mat> = self.occurrences.iter().map(|o| o.transform).collect();
+        let mut transforms = before.clone();
         let parent = |transforms: &[Mat]| self.captured_parent_world(target, occ, transforms, &first_of);
         let local = |transforms: &[Mat]| transforms.get(occ_index).copied().unwrap_or(IDENTITY);
-        let before = mat_mul(&parent(&transforms), &local(&transforms));
         // The world delta's own frame (none for a local one) and the placement right after it.
         let mut own = IDENTITY;
         let mut after_own = IDENTITY;
@@ -2265,11 +2284,9 @@ impl Document {
                 after_own = local(&transforms);
             }
         }
-        let parent_after = parent(&transforms);
         let later = mat_mul(&local(&transforms), &mat_inverse(&after_own).ok_or_else(singular)?);
-        let frame = mat_mul(&mat_mul(&parent_after, &later), &own);
-        let carried = mat_mul(&mat_mul(&parent_after, &local(&transforms)), &mat_inverse(&before).ok_or_else(singular)?);
-        Ok(Some((frame, carried)))
+        let frame = mat_mul(&mat_mul(&parent(&transforms), &later), &own);
+        Ok(Some(CapturedMoveFrame { frame, by_id, before, after: transforms }))
     }
 
     /// Apply one `CapturePosition` step to `self.occurrences` atomically.

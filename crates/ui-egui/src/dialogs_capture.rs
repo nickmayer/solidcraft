@@ -310,7 +310,7 @@ fn placed(app: &SolveApp, d: &Dialog) -> Option<(usize, Mat, Vec3)> {
     let moves: Vec<CapturedOccurrenceMove> = c.moves.iter().map(|m| evaluated(app, m)).collect::<Option<_>>()?;
     let doc = &app.session.doc;
     // The fields are numbers by now, so no parameters are needed to read them.
-    let (frame, carried) = doc.captured_move_frame(&BTreeMap::new(), &moves, index).ok()??;
+    let step = doc.captured_move_frame(&BTreeMap::new(), &moves, index).ok()??;
     // This runs every frame: place the box rather than every body of the earlier model.
     let st = app.session.model.state_before(feature);
     let mut bounds = Aabb3::EMPTY;
@@ -319,6 +319,8 @@ fn placed(app: &SolveApp, d: &Dialog) -> Option<(usize, Mat, Vec3)> {
             continue;
         }
         let Some(b) = st.body(&source).map(|b| b.mesh().bounds()) else { continue };
+        // Along the body's own path: the step can move a part inside this one too.
+        let m = mat_mul(&step.carried(&at)?, &m);
         for x in [b.min.x, b.max.x] {
             for y in [b.min.y, b.max.y] {
                 for z in [b.min.z, b.max.z] {
@@ -327,7 +329,7 @@ fn placed(app: &SolveApp, d: &Dialog) -> Option<(usize, Mat, Vec3)> {
             }
         }
     }
-    (!bounds.is_empty()).then(|| (index, frame, apply_point(&carried, bounds.center())))
+    (!bounds.is_empty()).then(|| (index, step.frame, bounds.center()))
 }
 
 /// Move/Copy's handles for the captured move chosen in the form, on its part where the feature
@@ -341,10 +343,10 @@ pub(crate) fn triad(app: &SolveApp, d: &Dialog) -> Option<Triad> {
 /// Write a handle drag into the move's fields. Everything is worked out from the move as it was
 /// when the drag began, so a drag back to its start leaves the fields as they were.
 pub(crate) fn drag(app: &SolveApp, d: &mut Dialog, g: Drag, grid_ctx: solidcraft_engine::view::GridDrawContext) {
-    let begins = g.started || matches!(&d.kind, Kind::CapturePosition(c) if c.drag.is_none());
-    let start = if begins { placed(app, d) } else { None };
+    let start = if g.started { placed(app, d) } else { None };
     let Kind::CapturePosition(c) = &mut d.kind else { return };
-    if begins {
+    // With no start, this is the rest of a drag that began in an editor since closed.
+    if g.started {
         c.drag = start.and_then(|(index, frame, center)| Some(DragStart { index, draft: c.moves.get(index)?.clone(), frame, center }));
     }
     let Some(start) = &c.drag else { return };
@@ -356,6 +358,13 @@ pub(crate) fn drag(app: &SolveApp, d: &mut Dialog, g: Drag, grid_ctx: solidcraft
         *slot = edited;
     }
     if g.done {
+        c.drag = None;
+    }
+}
+
+/// End the drag in progress where it is: the handles are gone, so its release never comes.
+pub(crate) fn end_drag(d: &mut Dialog) {
+    if let Kind::CapturePosition(c) = &mut d.kind {
         c.drag = None;
     }
 }
@@ -1396,5 +1405,101 @@ mod tests {
             .unwrap();
         h.app.edit_feature(cp_id);
         assert!(shown_triad(&h).is_none());
+    }
+
+    /// A drag cut short, by a field that hides the handles or by the dialog closing, ends there: the
+    /// handles that come back leave the fields alone until they are pressed again.
+    #[test]
+    fn a_drag_cut_short_leaves_later_edits_alone() {
+        for closes in [false, true] {
+            let (mut h, o1, _) = two_part_harness();
+            let cp_id = h.app.run("component.capture_position", json!({"moves": [{"occurrence": o1, "translate": [30, 0, 0]}]})).unwrap()["feature"]
+                .as_u64()
+                .unwrap();
+            look_at(&mut h, Vec3::new(35.0, 5.0, 5.0));
+            h.app.edit_feature(cp_id);
+            h.frames_after_preview(3);
+            let proj = crate::viewport::projection(&h.app, h.app.viewport.rect.unwrap());
+            let grip = gizmo::handle_point("y", Vec3::ZERO, 0.0).unwrap();
+            let [from, to] = [0.0, 12.0].map(|by| proj.to_screen(grip + Vec3::Y * by).unwrap());
+            let button = |pressed: bool| egui::Event::PointerButton {
+                pos: if pressed { from } else { to },
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.frame_with(vec![egui::Event::PointerMoved(from)]);
+            h.frame_with(vec![button(true)]);
+            for i in 1..=6 {
+                h.frame_with(vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 6.0))]);
+            }
+            assert_ne!(draft(&h, 0).y, "0 mm", "the drag is under way");
+            if closes {
+                h.app.dialog = None;
+                h.app.run("timeline.roll_to", json!({"position": "end"})).unwrap();
+            } else if let Some(Kind::CapturePosition(c)) = h.app.dialog.as_mut().map(|d| &mut d.kind) {
+                c.moves[0].y = "?".into();
+            }
+            h.frame_with(vec![]);
+            h.frame_with(vec![button(false)]);
+            if closes {
+                h.app.edit_feature(cp_id);
+            }
+            if let Some(Kind::CapturePosition(c)) = h.app.dialog.as_mut().map(|d| &mut d.kind) {
+                c.moves[0].y = "3 mm".into();
+            }
+            h.frame_with(vec![egui::Event::PointerMoved(to + egui::vec2(9.0, 9.0))]);
+            h.frames_after_preview(3);
+            assert!(shown_triad(&h).is_some());
+            assert_eq!(draft(&h, 0).y, "3 mm", "closes: {closes}");
+        }
+    }
+
+    /// The handles sit on what the step places, with a part inside moved by the same step.
+    #[test]
+    fn handles_follow_parts_inside_that_the_same_capture_moves() {
+        let mut h = Harness::new();
+        let outer = h.app.run("component.create", json!({"name": "Outer", "grounded": false})).unwrap()["occurrence"].as_u64().unwrap();
+        let inner = h.app.run("component.create", json!({"name": "Inner", "grounded": false})).unwrap()["occurrence"].as_u64().unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "Box"})).unwrap();
+        h.app.run("component.activate", json!({"component": "root"})).unwrap();
+        assert_ne!(h.app.session.doc.occurrences.iter().find(|o| o.id == inner).unwrap().parent, 0, "Inner is in Outer");
+        let moves = json!([{"occurrence": outer, "translate": [10, 0, 0]}, {"occurrence": inner, "translate": [100, 0, 0]}]);
+        let cp_id = h.app.run("component.capture_position", json!({"moves": moves})).unwrap()["feature"].as_u64().unwrap();
+        let placed_at = h.app.session.world_state().unwrap().body("Box").unwrap().mesh().bounds().center();
+        assert!(close(placed_at, Vec3::new(115.0, 5.0, 5.0)), "{placed_at:?}");
+        h.app.edit_feature(cp_id);
+        for handles in [0, 1] {
+            if let Some(Kind::CapturePosition(c)) = h.app.dialog.as_mut().map(|d| &mut d.kind) {
+                c.handles = handles;
+            }
+            let center = shown_triad(&h).unwrap().center;
+            assert!(close(center, placed_at), "move {handles}: {center:?}");
+        }
+    }
+
+    /// Nothing moves a grounded part for its joints, so the captured move places it and has handles.
+    #[test]
+    fn a_grounded_part_with_a_joint_goes_where_its_handles_put_it() {
+        let (mut h, o1, _) = two_part_harness();
+        h.app.run("occurrence.ground", json!({"occurrence": o1, "grounded": true})).unwrap();
+        h.app
+            .run("joint.create", json!({"type": "rigid", "a": {"occurrence": 0, "point": [0, 0, 0]}, "b": {"occurrence": o1, "point": [0, 0, 0]}}))
+            .unwrap();
+        let cp_id = h.app.run("component.capture_position", json!({"moves": [{"occurrence": o1, "translate": [30, 0, 0]}]})).unwrap()["feature"]
+            .as_u64()
+            .unwrap();
+        look_at(&mut h, Vec3::new(35.0, 5.0, 5.0));
+        h.app.edit_feature(cp_id);
+        h.frames_after_preview(3);
+        let from = gizmo::handle_point("y", Vec3::ZERO, 0.0).unwrap();
+        pull(&mut h, from, from + Vec3::Y * 12.0);
+        let center = shown_triad(&h).unwrap().center;
+        assert!(center.y > 10.0, "{center:?}");
+        h.step(&json!({"click": {"handle": "dialog:ok"}})).unwrap();
+        h.settle();
+        assert!(h.app.dialog.is_none(), "{:?}", h.app.dialog.as_ref().and_then(|d| d.error.clone()));
+        let b = h.app.session.world_state().unwrap().body("BoxA").unwrap().mesh().bounds();
+        assert!(close(b.center(), center), "OK keeps what the handles showed: {b:?} {center:?}");
     }
 }

@@ -6968,8 +6968,12 @@ fn captured_move_frame_takes_a_world_motion_into_each_move_of_a_step() {
     let same = |a: &Mat, b: &Mat| a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9);
     let motion = rigid(Vec3::new(2.0, 4.0, -6.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 3.0), 0.9);
     for (index, at) in [(0, inner_at), (1, inner_at), (2, outer_at)] {
-        let (frame, carried) = doc.captured_move_frame(&vals, &moves, index).unwrap().unwrap();
-        assert!(same(&mat_mul(&carried, &world(&[], at)), &world(&moves, at)), "move {index} carries the part where the step puts it");
+        let step_frame = doc.captured_move_frame(&vals, &moves, index).unwrap().unwrap();
+        for (path, at) in [(vec![outer_id], outer_at), (vec![outer_id, inner_id], inner_at)] {
+            let carried = step_frame.carried(&path).unwrap();
+            assert!(same(&mat_mul(&carried, &world(&[], at)), &world(&moves, at)), "{path:?} is carried where the step puts it");
+        }
+        let frame = step_frame.frame;
         let in_frame = mat_mul(&mat_mul(&mat_inverse(&frame).unwrap(), &motion), &frame);
         let mut edited = moves.clone();
         edited[index] = step(moves[index].occurrence, moves[index].space, mat_mul(&in_frame, &moves[index].eval_delta(&vals).unwrap()));
