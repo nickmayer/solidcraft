@@ -2093,6 +2093,10 @@ pub fn drag(app: &SolveApp, d: &mut Dialog, g: Drag, grid_ctx: solidcraft_engine
     if !move_constraint.allows_values() {
         return;
     }
+    // With no start, this is the rest of a drag that began in a dialog since closed.
+    if !g.started && !d.extra.contains_key("drag0") {
+        return;
+    }
     show_handle_value(d, g.handle);
     let snapshot = |d: &mut Dialog| {
         let Kind::Move { x, y, z, rx, ry, rz, .. } = &d.kind else { return };
@@ -2100,7 +2104,7 @@ pub fn drag(app: &SolveApp, d: &mut Dialog, g: Drag, grid_ctx: solidcraft_engine
         d.extra.insert("drag0".into(), json!(v));
         d.extra.insert("drag0_fields".into(), json!([x, y, z]));
     };
-    if g.started || !d.extra.contains_key("drag0") {
+    if g.started {
         snapshot(d);
         d.extra.remove("ring_set");
     }
@@ -2185,9 +2189,15 @@ pub fn drag(app: &SolveApp, d: &mut Dialog, g: Drag, grid_ctx: solidcraft_engine
         }
     }
     if g.done {
-        for key in ["drag0", "drag0_fields", "ring_set"] {
-            d.extra.remove(key);
-        }
+        end_drag(d);
+    }
+}
+
+/// End the triad drag in progress where it is: on its release, or when the handles are gone and
+/// the release never comes.
+pub(crate) fn end_drag(d: &mut Dialog) {
+    for key in ["drag0", "drag0_fields", "ring_set"] {
+        d.extra.remove(key);
     }
 }
 

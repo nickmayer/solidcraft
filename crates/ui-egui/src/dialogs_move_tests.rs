@@ -2577,6 +2577,53 @@ fn pointer_at(p: [f64; 2]) -> egui::Event {
     egui::Event::PointerMoved(egui::pos2(p[0] as f32, p[1] as f32))
 }
 
+/// A drag cut short, by the picks that have the handles going or by the dialog closing, ends there:
+/// the handles that come back leave the values alone until they are pressed again.
+#[test]
+fn a_drag_cut_short_leaves_later_values_alone() {
+    let pick = |h: &mut crate::scenario::Harness, x_mm: &str| {
+        let d = h.app.dialog.as_mut().unwrap();
+        d.inputs[0].items = vec![Sel::Body { name: "Body1".into() }];
+        let Kind::Move { x, .. } = &mut d.kind else { panic!("not a move") };
+        *x = x_mm.into();
+    };
+    let value = |h: &crate::scenario::Harness| match &h.app.dialog.as_ref().unwrap().kind {
+        Kind::Move { x, .. } => x.clone(),
+        other => panic!("not a move: {other:?}"),
+    };
+    for closes in [false, true] {
+        let mut h = move_triad_fixture();
+        let grip = h.at(&json!({"gizmo": "x"})).unwrap();
+        let [to, later] = [20.0, 30.0].map(|by| h.at(&json!({"gizmo": "x", "by": [by, 0.0, 0.0]})).unwrap());
+        h.frame_with(vec![pointer_at(grip)]);
+        h.frame_with(vec![pointer_button(grip, true)]);
+        h.frame_with(vec![pointer_at(to)]);
+        assert_eq!(value(&h), "20 mm", "the drag is under way");
+        if closes {
+            h.app.dialog = None;
+        } else {
+            h.app.dialog.as_mut().unwrap().inputs[0].items.clear();
+        }
+        h.frame_with(vec![]);
+        h.frame_with(vec![pointer_button(to, false)]);
+        if closes {
+            h.app.start("solid.move");
+        }
+        pick(&mut h, "3 mm");
+        h.frame_with(vec![pointer_at(later)]);
+        h.frames(3);
+        assert_eq!(value(&h), "3 mm", "closes: {closes}");
+        // Pressed again, they drag from there.
+        let grip = h.at(&json!({"gizmo": "x"})).unwrap();
+        let to = h.at(&json!({"gizmo": "x", "by": [20.0, 0.0, 0.0]})).unwrap();
+        h.frame_with(vec![pointer_at(grip)]);
+        h.frame_with(vec![pointer_button(grip, true)]);
+        h.frame_with(vec![pointer_at(to)]);
+        h.frame_with(vec![pointer_button(to, false)]);
+        assert_eq!(value(&h), "23 mm", "closes: {closes}");
+    }
+}
+
 fn box_label(h: &mut crate::scenario::Harness) -> Option<&'static str> {
     h.app.dialog.as_mut().and_then(|d| d.primary()).map(|p| p.0)
 }

@@ -744,7 +744,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj
     quick_measure_paths(app, ui, painter, proj);
     let Some(mut d) = app.dialog.take() else {
         crate::gizmo::cancel(ui.ctx(), sketch_move_id);
-        crate::gizmo::cancel(ui.ctx(), egui::Id::unique(crate::dialogs_capture::TRIAD_ID));
+        for id in ["sc_move_triad", crate::dialogs_capture::TRIAD_ID] {
+            crate::gizmo::cancel(ui.ctx(), egui::Id::unique(id));
+        }
         return;
     };
     own_box_drag(ui.ctx(), d.opened);
@@ -836,6 +838,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj
                 // A click on a handle, with no drag, still shows the value it drives.
                 released = crate::dialogs_move::show_handle_value(&mut d, handle);
             }
+        } else {
+            crate::gizmo::cancel(ui.ctx(), triad_id);
+            crate::dialogs_move::end_drag(&mut d);
         }
         // Read the triad again after the drag, so the box follows it in the same frame. Move
         // types with no triad put the box on the picked bodies, or beside Rotate's handle
