@@ -11386,6 +11386,13 @@ impl Document {
     /// Add or change a parameter. Fails if the result would not evaluate. A new parameter
     /// without a unit takes the unit of its value (a length in the design's units, deg or none).
     pub fn set_param(&mut self, name: &str, expr_s: &str, unit: Option<&str>, comment: Option<&str>) -> Result<()> {
+        self.store_param(name, expr_s, unit, comment, false)
+    }
+
+    /// [`Document::set_param`], `free` for a name the caller found free: it is not refused as the
+    /// `z` of a construction point that something reads, since what reads it by now is the text
+    /// that defines the parameter ([`Document::define_inline`]).
+    pub(crate) fn store_param(&mut self, name: &str, expr_s: &str, unit: Option<&str>, comment: Option<&str>, free: bool) -> Result<()> {
         // A text parameter: one with the text unit, or an existing one when no unit is given.
         match (unit.map(crate::text_params::is_text_unit), self.text_param(name).is_some()) {
             (Some(true), _) | (None, true) => return self.set_text_param(name, expr_s, comment),
@@ -11405,7 +11412,7 @@ impl Document {
         if comment.is_some_and(|c| c.len() > 4096) {
             return Err(DocError::Invalid("comment too long".into()));
         }
-        if self.is_driven_param(name) && !self.coordinate_gives_way(name) {
+        if !free && self.is_driven_param(name) && !self.coordinate_gives_way(name) {
             return Err(DocError::Invalid(format!("`{name}` is a read-only driven dimension parameter and cannot be edited")));
         }
         if self.features.iter().any(|f| f.param_names.iter().any(|n| n == name)) {
@@ -11414,7 +11421,7 @@ impl Document {
         // A new parameter that reads nothing has a value of its own: it is tried by itself, without
         // copying the design or evaluating its other parameters, so adding one costs no more the
         // more there are.
-        if expr::references(expr_s).is_empty() && expr::point_members(expr_s).is_empty() && !self.params.iter().any(|p| p.name == name) {
+        if !free && expr::references(expr_s).is_empty() && expr::point_members(expr_s).is_empty() && !self.params.iter().any(|p| p.name == name) {
             return self.push_constant_param(name, expr_s, unit, comment, namespace);
         }
         let mut next = self.clone();

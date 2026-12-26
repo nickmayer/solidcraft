@@ -3139,6 +3139,27 @@ fn a_parameter_takes_the_name_of_an_unread_construction_points_coordinate() {
     s.doc_mut().import_params("name,expression,unit\nhole.z,8 mm,mm\n").unwrap();
     s.refresh();
     check(&mut s, "imported");
+
+    // Typed as the length of a new box, and of one that stands before the point.
+    for before in [false, true] {
+        let mut s = Session::default();
+        if before {
+            run(&mut s, "solid.box", json!({"length": 1, "width": 10, "height": 10, "body_name": "Block"}));
+        }
+        run(&mut s, "construct.point.vertex", json!({"point": {"point": [1, 5, 5]}, "name": "hole"}));
+        namespace(&mut s, "hole");
+        if before {
+            let id = s.doc.features.iter().find(|f| f.body_names.iter().any(|b| b == "Block")).unwrap().id;
+            run(&mut s, "timeline.edit", json!({"feature": id, "set": {"length": "hole.z = 8 mm"}}));
+        } else {
+            run(&mut s, "solid.box", json!({"length": "hole.z = 8 mm", "width": 10, "height": 10}));
+        }
+        assert!(s.doc.param("hole.z").is_some_and(|p| !p.model && p.expr == "8 mm"), "{before}");
+        assert!(!s.doc.has_published_points(), "{before}: the point publishes nothing");
+        assert!(rel(volume(&mut s), 800.0) < 1e-9, "{before}: {}", volume(&mut s));
+        run(&mut s, "parameters.change", json!({"name": "hole.z", "expression": "9 mm"}));
+        assert!(rel(volume(&mut s), 900.0) < 1e-9, "{before}: {}", volume(&mut s));
+    }
 }
 
 /// #34665: while anything reads a construction point's coordinates, no parameter takes the name of
@@ -3160,6 +3181,7 @@ fn a_parameter_is_refused_the_name_of_a_read_construction_points_coordinate() {
             ("parameters.add", json!({"name": "hole.z", "expression": "8 mm"})),
             ("parameters.rename", json!({"name": "hole.x1", "new_name": "hole.z"})),
             ("parameters.change", json!({"name": "hole.x1", "expression": "hole.z = 8 mm"})),
+            ("solid.box", json!({"length": "hole.z = 8 mm", "width": 10, "height": 10})),
         ] {
             let e = err(s, command, params);
             assert!(e.contains("construction point `hole`") && e.contains(read), "{command}: {e}");
